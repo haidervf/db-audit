@@ -213,6 +213,9 @@ export interface IndexInfo {
   isUniqueConstraint: boolean;
   keyColumns: Array<{ name: string; descending: boolean }>;
   includedColumns: string[];
+  /** absent in entries cached before this was recorded */
+  hasFilter?: boolean;
+  /** null with hasFilter = the predicate is not visible to the login */
   filter: string | null;
   isDisabled: boolean;
 }

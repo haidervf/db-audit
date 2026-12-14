@@ -75,6 +75,7 @@ function index(name: string, keys: string[], extra: Partial<IndexInfo> = {}): In
     isUniqueConstraint: false,
     keyColumns: keys.map((k) => ({ name: k.replace(/ DESC$/, ''), descending: k.endsWith(' DESC') })),
     includedColumns: [],
+    hasFilter: !!extra.filter,
     filter: null,
     isDisabled: false,
     ...extra,
@@ -450,6 +451,8 @@ describe('copy: generateCreateTable', () => {
   it('columns: collation, identity, defaults, user types, computed', () => {
     assert.equal(col(column('a', 'nvarchar(50)', { collation: 'Latin1_General_CI_AS', nullable: true })), '[a] nvarchar(50) COLLATE Latin1_General_CI_AS NULL');
     assert.equal(col(column('a', 'varchar(max)', { collation: 'X_BIN' })), '[a] varchar(max) COLLATE X_BIN NOT NULL');
+    assert.equal(col(column('a', 'sysname', { collation: 'X_BIN' })), '[a] sysname COLLATE X_BIN NOT NULL');
+    // COLLATE on an alias type is an error in SQL Server (Msg 452): the collation is a warning instead
     assert.equal(col(column('a', 'dbo.MyType', { collation: 'X_BIN' })), '[a] [dbo].[MyType] NOT NULL');
     assert.equal(col(column('a', 'my]s.T]y')), '[a] [my]]s].[T]]y] NOT NULL');
     assert.equal(col(column('a', 'bigint', { isIdentity: true, identitySeed: '-5', identityIncrement: '10' })), '[a] bigint IDENTITY(-5, 10) NOT NULL');
@@ -510,6 +513,8 @@ describe('copy: generateCreateTable', () => {
       [key('XML'), /\[IDX\].*XML/, /INDEX \[IDX\]/],
       [key('SPATIAL'), /\[IDX\].*SPATIAL/, /INDEX \[IDX\]/],
       [key('NONCLUSTERED HASH', { isPrimaryKey: true }), /Primary key \[IDX\].*HASH/, /PRIMARY KEY/],
+      [key('NONCLUSTERED', { isUnique: true, hasFilter: true }), /Index \[IDX\] is omitted: .*predicate/, /INDEX \[IDX\]/],
+      [{ columns: [column('Id', 'dbo.Code', { collation: 'X_BIN' })] }, /Collation X_BIN of column \[Id\].*dbo\.Code/, /COLLATE/],
       [{ primaryKey: { name: 'PK', columns: ['Id'] } }, /Primary key \[PK\]/, /PRIMARY KEY/],
       [{ checkConstraints: [{ name: 'CK', column: null, definition: '', isDisabled: false }] }, /Check constraint \[CK\]/, /CHECK/],
       [{ checkConstraints: [{ name: 'CK', column: null, definition: null, isDisabled: false }] }, /Check constraint \[CK\]/, /CHECK/],
@@ -527,6 +532,17 @@ describe('copy: generateCreateTable', () => {
       for (const w of warnings) assert.ok(sql.includes(`-- ${w}\n`));
       assert.doesNotMatch(runnable(sql).join('\n').trim(), misleading);
     }
+  });
+
+  it('indexes cached before hasFilter was recorded are scripted, with one warning', () => {
+    const old = (name: string, extra: Partial<IndexInfo> = {}) => index(name, ['Id'], { ...extra, hasFilter: undefined });
+    const { sql, warnings } = generateCreateTable(
+      table('T', { indexes: [old('PK', { isPrimaryKey: true }), old('CX', { type: 'CLUSTERED' }), old('A'), old('B'), old('F', { filter: '([Id]>(0))' })] }),
+    );
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /: \[A\], \[B\]\. Run a full refresh/);
+    assert.ok(sql.includes('INDEX [A] ON [dbo].[T] ([Id] ASC);'));
+    assert.ok(sql.includes('INDEX [F] ON [dbo].[T] ([Id] ASC) WHERE ([Id]>(0));'));
   });
 
   it('keys, indexes, checks and foreign keys on an omitted column are omitted too', () => {

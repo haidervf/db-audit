@@ -163,7 +163,7 @@ function indexes(list: IndexInfo[]): Block[] {
       i.type,
       (i.keyColumns ?? []).map((k) => `${k.name}${k.descending ? ' DESC' : ''}`).join(', '),
       (i.includedColumns ?? []).join(', '),
-      i.filter ?? '',
+      i.filter ?? (i.hasFilter ? '(not available)' : ''),
       joined([i.isPrimaryKey && 'primary key', i.isUniqueConstraint && 'unique constraint', i.isUnique && !i.isPrimaryKey && !i.isUniqueConstraint && 'unique', i.isDisabled && 'disabled']),
     ]),
   );

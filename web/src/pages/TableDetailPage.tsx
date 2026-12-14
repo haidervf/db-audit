@@ -137,7 +137,7 @@ export function TableDetailPage({ connId, d }: { connId: string; d: ObjectDetail
                         <span className="row-wrap" style={{ gap: 4 }}>
                           {i.isPrimaryKey ? <Badge square tone="accent">PK</Badge> : null}
                           {i.isUnique && !i.isPrimaryKey ? <Badge square>unique</Badge> : null}
-                          {i.filter ? <Badge square title={i.filter}>filtered</Badge> : null}
+                          {i.filter || i.hasFilter ? <Badge square title={i.filter ?? 'The filter predicate is not available'}>filtered</Badge> : null}
                           {i.isDisabled ? <Badge square tone="warn">disabled</Badge> : null}
                         </span>
                       ),

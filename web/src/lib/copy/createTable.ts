@@ -5,7 +5,7 @@ const GENERAL_WARNING =
   'Not captured, so not scripted: partitioning, compression, filegroups, index options, masking, sparse columns, check-constraint trust and similar settings.';
 
 const ROWSTORE = new Set(['CLUSTERED', 'NONCLUSTERED']);
-const CHARACTER_TYPE = /^(n?(var)?char(\(.*)?|n?text)$/i;
+const CHARACTER_TYPE = /^(n?(var)?char(\(.*)?|n?text|sysname)$/i;
 const FK_ACTION: Record<string, string> = { NO_ACTION: '', CASCADE: 'CASCADE', SET_NULL: 'SET NULL', SET_DEFAULT: 'SET DEFAULT' };
 
 /** [name], with ] doubled. */
@@ -73,7 +73,11 @@ export function generateCreateTable(d: ObjectDetailView): { sql: string; warning
     }
     if (/^vector$/i.test(c.type)) warn(`The dimensions of vector column ${name} are not captured; add them before running the script.`);
     const parts = [name, columnType(c)];
-    if (!blank(c.collation) && CHARACTER_TYPE.test(c.type)) parts.push(`COLLATE ${c.collation}`);
+    if (!blank(c.collation)) {
+      if (CHARACTER_TYPE.test(c.type)) parts.push(`COLLATE ${c.collation}`);
+      // SQL Server rejects COLLATE on an alias type (Msg 452)
+      else if (c.type.includes('.')) warn(`Collation ${c.collation} of column ${name} is not scripted: COLLATE is not allowed on the alias type ${c.type}, so the column gets the default collation of the database.`);
+    }
     if (c.isIdentity) {
       if (blank(c.identitySeed) || blank(c.identityIncrement)) warn(`The identity seed or increment of column ${name} is not available; 1 is used.`);
       parts.push(`IDENTITY(${c.identitySeed || 1}, ${c.identityIncrement || 1})`);
@@ -96,6 +100,7 @@ export function generateCreateTable(d: ObjectDetailView): { sql: string; warning
 
   const statements: string[] = [];
   const disable: string[] = [];
+  const filterUnknown: string[] = [];
   const keyList = (i: IndexInfo) => i.keyColumns.map((k) => `${quote(k.name)} ${k.descending ? 'DESC' : 'ASC'}`).join(', ');
 
   if (t.primaryKey && !indexes.some((i) => i.isPrimaryKey)) warn(`Primary key ${quote(t.primaryKey.name)} is omitted: its index is not in the cached metadata.`);
@@ -111,16 +116,24 @@ export function generateCreateTable(d: ObjectDetailView): { sql: string; warning
       warn(`${what} is omitted: ${missing === undefined ? 'its key columns are not available' : `it uses the omitted column ${quote(missing)}`}.`);
       continue;
     }
+    if (i.hasFilter && blank(i.filter)) {
+      warn(`${what} is omitted: it is a filtered index and its predicate is not available.`);
+      continue;
+    }
     if (i.isPrimaryKey || i.isUniqueConstraint) {
       tableItems.push(`CONSTRAINT ${quote(i.name)} ${i.isPrimaryKey ? 'PRIMARY KEY' : 'UNIQUE'} ${i.type} (${keyList(i)})`);
     } else {
       const include = included.length ? ` INCLUDE (${included.map(quote).join(', ')})` : '';
+      if (i.hasFilter === undefined && blank(i.filter) && i.type === 'NONCLUSTERED') filterUnknown.push(quote(i.name));
       const where = blank(i.filter) ? '' : ` WHERE ${i.filter}`;
       statements.push(`CREATE ${i.isUnique ? 'UNIQUE ' : ''}${i.type} INDEX ${quote(i.name)} ON ${table} (${keyList(i)})${include}${where};`);
     }
     // clustered last: once it is disabled the table cannot be altered any more
     if (i.isDisabled) disable[i.type === 'CLUSTERED' ? 'push' : 'unshift'](`ALTER INDEX ${quote(i.name)} ON ${table} DISABLE;`);
   }
+
+  if (filterUnknown.length)
+    warn(`Scripted without a filter, but the cached metadata is too old to tell whether they have one: ${filterUnknown.join(', ')}. Run a full refresh to be sure.`);
 
   /* ---- check constraints and foreign keys */
 

@@ -189,7 +189,7 @@ function mapColumns(rows: Record<string, unknown>[]): ColumnInfo[] {
   }));
 }
 
-function mapIndexes(rows: Record<string, unknown>[]): IndexInfo[] {
+export function mapIndexes(rows: Record<string, unknown>[]): IndexInfo[] {
   const byIndex = groupBy(rows, (r) => Number(r.index_id));
   const out: IndexInfo[] = [];
   for (const [, cols] of [...byIndex.entries()].sort((a, b) => a[0] - b[0])) {
@@ -205,6 +205,7 @@ function mapIndexes(rows: Record<string, unknown>[]): IndexInfo[] {
         .sort((a, b) => Number(a.key_ordinal) - Number(b.key_ordinal))
         .map((c) => ({ name: String(c.column_name), descending: bool(c.is_descending_key) })),
       includedColumns: cols.filter((c) => bool(c.is_included_column)).map((c) => String(c.column_name)),
+      hasFilter: bool(f.has_filter),
       filter: bool(f.has_filter) ? strOrNull(f.filter_definition) : null,
       isDisabled: bool(f.is_disabled),
     });
