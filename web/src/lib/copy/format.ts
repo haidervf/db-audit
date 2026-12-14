@@ -26,13 +26,13 @@ export interface CopyContext {
 export type CodeMode = 'module' | 'batch' | 'script' | 'text';
 
 /**
- * `prose` (AI text): Markdown inside it is kept as written. `options`: SET options, which become SET statements in SQL.
+ * All text is literal: Markdown inside it (AI text, names, messages) is escaped. `options`: SET options, which become SET statements in SQL.
  */
 export type Block =
   | { type: 'facts'; items: Array<[label: string, value: string]>; options?: Array<[option: string, on: boolean]> }
   | { type: 'table'; head: string[]; rows: string[][] }
-  | { type: 'list'; items: Array<{ text: string; depth?: number }>; prose?: boolean }
-  | { type: 'text'; text: string; prose?: boolean }
+  | { type: 'list'; items: Array<{ text: string; depth?: number }> }
+  | { type: 'text'; text: string }
   | { type: 'heading'; text: string }
   | { type: 'code'; text: string; mode: CodeMode };
 
@@ -45,7 +45,8 @@ export interface CopyDocument {
   sections: Section[];
 }
 
-const NEWLINE = /\r\n|\n|\r/;
+/** Everything an editor may treat as a line break, now or when it normalizes line endings. */
+const NEWLINE = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/;
 
 export function splitLines(s: string): string[] {
   return s.split(NEWLINE);
@@ -83,22 +84,41 @@ function compactTable(head: string[], rows: string[][]): { head: string[]; rows:
 
 /* ------------------------------------------------------------------ Markdown */
 
-/** Plain text as Markdown, on one line: no character of it acts as markup, newlines become <br>. Safe in table cells. */
-export function mdText(s: string, newline = '<br>'): string {
-  return splitLines(s)
-    .join('\n')
-    .replace(/[\\`*<|]/g, '\\$&')
-    .replace(/\](?=\()/g, '\\]')
-    .replace(/(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, '\\_')
-    .replace(/&(?=#?\w+;)/g, '\\&')
-    .replace(/\n/g, newline);
+/**
+ * Escapes what makes images, links and link definitions: "!" before "[", and "]" before "[", "(" or ":". A renderer that
+ * links bare URLs takes a backslash in "https://host/\](...)" as part of the URL, so there it is a character reference.
+ */
+function escapeLinks(s: string): string {
+  return s.replace(/[^ \t\n]+/g, (word) => {
+    const url = word.search(/[/?#]|www\./i);
+    return word.replace(/!(?=\[)|\](?=[[(:])/g, (c, at: number) => (url >= 0 && at > url ? `&#${c.charCodeAt(0)};` : `\\${c}`));
+  });
 }
 
-/** AI text: inline Markdown stays, but a line cannot start a heading, quote, rule or fence that would swallow what follows. */
-function mdProse(s: string, indent = ''): string {
-  return splitLines(s)
-    .map((l) => l.replace(/^(\s*)(#|>|`{3}|~{3}|=+\s*$|-+\s*$)/, '$1\\$2'))
-    .join(`\n${indent}`);
+/**
+ * Plain text as Markdown, on one line: it cannot make an image, link or HTML, newlines become <br>. Safe in table cells.
+ * `<` is always &lt;, for the same reason as in escapeLinks.
+ */
+export function mdText(s: string, newline = '<br>'): string {
+  const text = splitLines(s)
+    .join('\n')
+    .replace(/[\\`*|]/g, '\\$&')
+    .replace(/(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, '\\_')
+    .replace(/&(?=#?\w+;)/g, '\\&')
+    .replace(/</g, '&lt;');
+  return escapeLinks(text).replace(/\n/g, newline);
+}
+
+/**
+ * mdText where a block or list item starts: the text cannot begin a heading, quote, fence, list, rule, task box or
+ * indented code there. It stays on one line, so nothing after its start can.
+ */
+function mdParagraph(s: string): string {
+  return mdText(s, '\n')
+    .trimStart()
+    .replace(/^(?=#{1,6}(?:\s|$)|>|~{3}|[-+](?:\s|$)|-[-\s]*$|=+\s*$|\[[\sxX]\]\s)/, '\\')
+    .replace(/^(\d+)(?=[.)](?:\s|$))/, '$1\\')
+    .replace(/\n/g, '<br>');
 }
 
 export function mdFence(code: string, lang: string): string {
@@ -118,13 +138,10 @@ function mdBlock(b: Block): string {
     }
     case 'list':
       return b.items
-        .map(({ text, depth = 0 }) => {
-          const indent = '  '.repeat(depth);
-          return `${indent}- ${b.prose ? mdProse(text, `${indent}  `) : mdText(text)}`;
-        })
+        .map(({ text, depth = 0 }) => `${'  '.repeat(depth)}- ${mdParagraph(text)}`)
         .join('\n');
     case 'text':
-      return b.prose ? mdProse(b.text) : mdText(b.text);
+      return mdParagraph(b.text);
     case 'heading':
       return `### ${mdText(b.text, ' ')}`;
     case 'code':

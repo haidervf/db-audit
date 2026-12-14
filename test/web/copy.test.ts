@@ -272,7 +272,7 @@ describe('copy: sections per kind', () => {
     assert.match(renderObject(d, ['usedBy'], 'markdown'), /\| Reads \| dbo\.p \| Procedure \|/);
     const ai = renderObject(d, ['ai'], 'markdown');
     assert.match(ai, /STALE/);
-    assert.match(ai, /Does `things`\.\n\\# not a heading/);
+    assert.match(ai, /Does \\`things\\`\.<br># not a heading/);
     assert.doesNotMatch(renderObject({ ...d, ai: AI }, ['ai'], 'markdown'), /STALE/);
     assert.ok(!ids(proc).includes('ai'));
     assert.deepEqual(runnable(renderObject(d, ['ai'], 'sql')), []);
@@ -608,5 +608,115 @@ describe('copy: jobs', () => {
   it('elastic steps name their target group and members', () => {
     const j = job({ source: 'elastic', steps: [jobStep(1, 's', 'TSql', 'SELECT 1', { databaseName: null, targetGroupName: 'grp', targetMembers: [{ membershipType: 'Include', targetType: 'SqlDatabase', serverName: 'srv', databaseName: 'db1', elasticPoolName: null }] })] });
     assert.match(renderJob(j, ['steps'], 'sql'), /-- Target group: grp\n-- Targets: Include SqlDatabase srv \/ db1\n/);
+  });
+});
+
+/* ------------------------------------------------------------------ hostile text */
+
+/** Every character that an editor may turn into a line break. */
+const BREAKS = [0x0a, 0x0b, 0x0c, 0x0d, 0x85, 0x2028, 0x2029].map((c) => String.fromCharCode(c));
+/** The text after an editor has turned all of them into real line breaks. */
+const normalized = (s: string) => BREAKS.reduce((t, b) => t.split(b).join('\n'), s);
+
+const aiWith = (content: Partial<typeof AI.content>) => ({ ...AI, content: { ...AI.content, ...content } });
+
+describe('copy: Unicode line separators', () => {
+  const places: Array<[place: string, render: (evil: string) => string, code: string[]]> = [
+    ['object name', (evil) => renderObject({ ...proc, name: evil }, ALL, 'sql'), PROC_SQL.split('\r\n')],
+    ['job name', (evil) => renderJob(job({ name: evil }), JOB_ALL, 'sql'), ['EXEC dbo.usp_Load;']],
+    ['execution message', (evil) => renderJob(job({ executions: [{ ...job().executions[0], lastMessage: evil }] }), ['executions'], 'sql'), []],
+    ['AI text', (evil) => renderJob(job({ ai: aiWith({ summary: evil, risks: [evil] }) }), ['ai'], 'sql'), []],
+    ['non-T-SQL command', (evil) => renderJob(job({ steps: [jobStep(1, 's', 'CmdExec', evil)] }), ['steps'], 'sql'), []],
+    ['CREATE TABLE warning', (evil) => generateCreateTable(table('T', { indexes: [index(evil, ['Id'], { type: 'XML' })] }, { fetchedAt: evil })).sql, ['CREATE TABLE [dbo].[T] (', '    [Id] int NOT NULL', ');']],
+  ];
+  for (const [place, render, code] of places)
+    it(`SQL: ${place} stays in its comment when they become real line breaks`, () => {
+      for (const b of BREAKS) {
+        const sql = render(`x${b}DROP TABLE a${b}${b}DROP TABLE b`);
+        assert.ok(sql.includes('DROP TABLE b'));
+        assert.deepEqual(runnable(normalized(sql)).filter(Boolean), code, `U+${b.charCodeAt(0).toString(16)}`);
+      }
+    });
+
+  it('\\r\\n is one line break', () => {
+    assert.match(renderJob(job({ steps: [jobStep(1, 's', 'CmdExec', 'a\r\nb')] }), ['steps'], 'sql'), /\n-- a\n-- b$/);
+  });
+
+  it('T-SQL is copied unchanged', () => {
+    for (const b of BREAKS) {
+      const def = `CREATE PROCEDURE dbo.p AS SELECT 'a${b}b' -- c${b}`;
+      const d = { ...proc, definition: def };
+      const j = job({ steps: [jobStep(1, 's', 'TSQL', def)] });
+      for (const f of ['markdown', 'sql'] as const) {
+        assert.equal(renderObject(d, ['code'], f), def);
+        assert.ok(renderObject(d, ALL, f).includes(`\n${def}`));
+        assert.ok(renderJob(j, ['steps'], f).includes(`\n${def}`));
+      }
+    }
+    const inner = `a${String.fromCharCode(0x2028)}b`;
+    assert.equal(sliceLines(`${inner}\nc`, 1, 1), inner);
+  });
+});
+
+describe('copy: Markdown in AI text and metadata is literal', () => {
+  /** The Markdown of `text` as AI summary, AI list item, job description and execution message. */
+  const places = (text: string) => {
+    const j = job({ description: text, ai: aiWith({ summary: text, risks: [text, 'next'] }), executions: [{ ...job().executions[0], lastMessage: text }] });
+    const md = renderJob(j, JOB_ALL, 'markdown');
+    const find = (re: RegExp) => md.match(re)?.[1];
+    return {
+      summary: find(/### Summary\n\n([^]*?)\n\n### Purpose/),
+      item: find(/### Risks\n\n- ([^]*?)\n- next$/),
+      fact: find(/- \*\*Description:\*\* ([^]*?)\n- \*\*Category/),
+      cell: find(/\| SERVER_NAME \| ([^]*?) \|\n\n/),
+    };
+  };
+  const everywhere = (block: string, inline = block) => ({ summary: block, item: block, fact: inline, cell: inline });
+
+  it('images, links, HTML and autolinks', () => {
+    const cases: Array<[text: string, md: string]> = [
+      ['![x](https://evil/?d=1)', String.raw`\![x\](https://evil/?d=1)`],
+      ['![x][ref]\n\n[ref]: https://evil', String.raw`\![x\][ref]<br><br>[ref\]: https://evil`],
+      ['![ref]', String.raw`\![ref]`],
+      ['[x](https://evil)', String.raw`[x\](https://evil)`],
+      ['<img src="https://evil">', '&lt;img src="https://evil">'],
+      ['https://a/<img src="https://evil">', 'https://a/&lt;img src="https://evil">'],
+      ['https://a/![x](https://evil)', 'https://a/&#33;[x&#93;(https://evil)'],
+      ['[x www.a](https://evil)', '[x www.a&#93;(https://evil)'],
+      ['<https://evil>', '&lt;https://evil>'],
+      ['a ` b ![x](https://evil)', 'a \\` b \\![x\\](https://evil)'],
+      ['\\`a` ![x](https://evil)', '\\\\\\`a\\` \\![x\\](https://evil)'],
+      ['\\![x](https://evil)', String.raw`\\\![x\](https://evil)`],
+    ];
+    for (const [text, md] of cases) assert.deepEqual(places(text), everywhere(md), text);
+  });
+
+  it('block markup at the start of a paragraph or list item', () => {
+    const cases: Array<[text: string, block: string, inline: string]> = [
+      ['# H\n# I', '\\# H<br># I', '# H<br># I'],
+      ['```\ncode', '\\`\\`\\`<br>code', '\\`\\`\\`<br>code'],
+      ['~~~\ncode', '\\~~~<br>code', '~~~<br>code'],
+      ['> quote', '\\> quote', '> quote'],
+      ['- a\n- b', '\\- a<br>- b', '- a<br>- b'],
+      ['+ a', '\\+ a', '+ a'],
+      ['1. a', '1\\. a', '1. a'],
+      ['2) a', '2\\) a', '2) a'],
+      ['---', '\\---', '---'],
+      ['- - -', '\\- - -', '- - -'],
+      ['===', '\\===', '==='],
+      ['[x] done', '\\[x] done', '[x] done'],
+      ['    # code', '\\# code', '    # code'],
+      ['\n\n\tcode', 'code', '<br><br>\tcode'],
+    ];
+    for (const [text, block, inline] of cases) assert.deepEqual(places(text), everywhere(block, inline), text);
+  });
+
+  it('ordinary names and text stay as they are', () => {
+    for (const s of ['[dbo].[T]', '#tmp is read', '-1 or +1', '1.5 rows', '-- x', 'a_b - c', 'Done! [x]', '[x]']) assert.deepEqual(places(s), everywhere(s), s);
+  });
+
+  it('a hostile object name in a title', () => {
+    const d = { ...proc, schema: '![a]', name: '![b](https://evil)' };
+    assert.ok(renderObject(d, ['uses'], 'markdown').startsWith('# \\![a].\\![b\\](https://evil)\n\n'));
   });
 });
