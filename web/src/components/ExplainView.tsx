@@ -3,7 +3,8 @@ import { Link, useNavigate } from 'react-router';
 import type { AnalysisPayload, OutlineNode, ResolvedRef, TableAccess } from '../api/types';
 import { plural } from '../lib/format';
 import { nodeRoute, WRITE_OPS } from '../lib/kinds';
-import { CodeView, type LineRange } from './CodeView';
+import { CodeView, type CodeSelection, type LineRange } from './CodeView';
+import { CopyCodeButtons } from './CopyCodeButtons';
 import { Icon } from './Icon';
 import { OutlineTree } from './OutlineTree';
 import { Callout, Empty, KindGlyph, OpBadges } from './ui';
@@ -78,6 +79,7 @@ export function ExplainView({
   const navigate = useNavigate();
   const [selected, setSelected] = useState<{ range: LineRange; key: string | null; nonce: number } | null>(null);
   const [hover, setHover] = useState<LineRange[]>([]);
+  const [selection, setSelection] = useState<CodeSelection | null>(null);
 
   useEffect(() => {
     if (!external) return;
@@ -124,8 +126,9 @@ export function ExplainView({
         ) : (
           <span className="xsmall">{plural(code.split('\n').length, 'line')}</span>
         )}
+        <CopyCodeButtons code={code} range={selected?.range} selection={selection} />
       </div>
-      <CodeView code={code} selected={selected?.range ?? null} hover={hover} maxHeight={codeMax} testId={`${testIdPrefix}-code`} scrollKey={selected?.nonce} />
+      <CodeView code={code} selected={selected?.range ?? null} hover={hover} maxHeight={codeMax} testId={`${testIdPrefix}-code`} scrollKey={selected?.nonce} onSelection={setSelection} />
     </div>
   );
 

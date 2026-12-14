@@ -47,6 +47,20 @@ async function waitForGraph() {
   await expect(page.getByTestId('graph-node').first()).toBeVisible();
 }
 
+/** Clicks a copy button, waits for its confirmation and returns the clipboard. */
+async function copied(testId: string) {
+  const button = page.getByTestId(testId);
+  await button.click();
+  await expect(button).toHaveAttribute('data-state', 'copied');
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
+/** The detail the open object or job page was built from. */
+async function detailFromApi(path: string) {
+  const connId = /\/c\/([^/]+)/.exec(page.url())![1];
+  return (await page.request.get(`/api/connections/${connId}/${path}`)).json();
+}
+
 test.beforeAll(async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   page = await context.newPage();
@@ -412,6 +426,87 @@ test('procedures list -> procedure detail; outline click moves the code highligh
   await expect(page.getByText('AI not configured — add a key in Settings')).toBeVisible();
 });
 
+test('copy on a procedure page: sections, format, code, outline range, text selection', async () => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByRole('tab', { name: 'Explain' }).click();
+  const { definition } = (await detailFromApi('objects/procedure/dbo/usp_PlaceOrder')) as { definition: string };
+  expect(definition).toContain('UPDATE dbo.Member_Card');
+
+  // keyboard: Enter opens, Tab reaches the checkboxes, Space toggles, Escape closes and gives the focus back
+  const button = page.getByTestId('copy-menu-button');
+  const menu = page.getByRole('dialog', { name: 'Copy sections' });
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  const overview = page.getByTestId('copy-section-overview');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
+  await expect(overview).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(overview).not.toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(button).toBeFocused();
+
+  // "Copy all" ignores the ticks
+  await button.click();
+  await expect(overview).not.toBeChecked();
+  await shot('09b-copy-menu-light');
+  const all = await copied('copy-all');
+  expect(all).toMatch(/^# dbo\.usp_PlaceOrder\n\n## Overview\n/);
+  expect(all).toContain(`\`\`\`sql\n${definition}`);
+  for (const label of ['Parameters', 'Outline', 'Uses', 'Used by']) expect(all).toContain(`\n## ${label}\n`);
+
+  await menu.getByRole('button', { name: 'Clear' }).click();
+  await expect(page.getByTestId('copy-selected')).toBeDisabled();
+  await page.getByTestId('copy-section-parameters').check();
+  await page.getByTestId('copy-section-uses').check();
+  const subset = await copied('copy-selected');
+  expect(subset).toMatch(/^# dbo\.usp_PlaceOrder\n\n## Parameters\n/);
+  expect(subset.match(/^## .*/gm)).toEqual(['## Parameters', '## Uses']);
+  expect(subset).not.toContain('CREATE PROCEDURE');
+
+  // the format is remembered
+  await menu.getByRole('button', { name: 'SQL', exact: true }).click();
+  await page.reload();
+  await button.click();
+  await expect(menu.getByRole('button', { name: 'SQL', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(overview).toBeChecked();
+  const sql = await copied('copy-all');
+  expect(sql).toMatch(/^-- dbo\.usp_PlaceOrder\n/);
+  expect(sql).toContain(`\nGO\n${definition}`);
+  await menu.getByRole('button', { name: 'Markdown' }).click();
+  await page.mouse.click(5, 600);
+  await expect(menu).toHaveCount(0);
+
+  expect(await copied('copy-code')).toBe(definition);
+
+  const partial = page.getByTestId('copy-partial');
+  await expect(partial).toHaveCount(0);
+  const node = page.getByTestId('explain-outline').getByTestId('outline-node').filter({ hasText: 'UPDATE dbo.Member_Card' }).first();
+  const [from, to] = (await node.getAttribute('data-lines'))!.split('-').map(Number);
+  expect(to).toBeGreaterThan(from);
+  await node.click();
+  await expect(partial).toHaveText(`Copy L${from}–${to}`);
+  const block = await copied('copy-partial');
+  expect(block).toBe(definition.split('\n').slice(from - 1, to).join('\n'));
+  expect(block).toContain('UPDATE dbo.Member_Card');
+
+  // a text selection wins over the range, survives the copy button, and the native shortcut still works
+  await page.getByTestId('explain-code').locator('.cm-line', { hasText: 'UPDATE dbo.Member_Card' }).getByText('Member_Card').dblclick();
+  await expect(partial).toHaveText('Copy selection');
+  expect(await copied('copy-partial')).toBe('Member_Card');
+  expect(await copied('copy-code')).toBe(definition);
+  await page.keyboard.press('ControlOrMeta+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Member_Card');
+  await shot('09c-code-selection-light');
+
+  // picking a range again drops the text selection; Clear removes the partial action
+  await node.click();
+  await expect(partial).toHaveText(`Copy L${from}–${to}`);
+  await page.locator('.code-panel-header').getByRole('button', { name: 'Clear' }).click();
+  await expect(partial).toHaveCount(0);
+});
+
 test('AI explanation rendering (AI endpoints mocked in the browser; nothing is sent to Anthropic)', async () => {
   const url = page.url();
   await page.route('**/api/ai/status', (r) =>
@@ -478,6 +573,220 @@ test('table detail with Used by (writers / readers)', async () => {
   await expect(usedBy).toContainText(/Writers \([1-9]/);
   await expect(usedBy).toContainText('usp_PlaceOrder');
   await shot('14-table-detail-light');
+
+  // the generated CREATE TABLE alone is copied as a plain script
+  await page.getByTestId('copy-menu-button').click();
+  await expect(page.getByTestId('copy-section-code')).toHaveCount(0);
+  await page.getByTestId('copy-menu').getByRole('button', { name: 'Clear' }).click();
+  await page.getByTestId('copy-section-create-table').check();
+  await shot('14b-table-copy-menu-light');
+  const script = await copied('copy-selected');
+  expect(script).toMatch(/^-- Generated by db-audit from cached metadata/);
+  expect(script).toContain('\nSET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\nCREATE TABLE [dbo].[OrderLog] (\n');
+  expect(script).toMatch(/\nGO\n$/);
+  await page.keyboard.press('Escape');
+});
+
+/** Filters the open object list and ticks one object of it. */
+async function tick(filter: string, name: string) {
+  await page.getByPlaceholder(/^Filter /).fill(filter);
+  await page.getByRole('checkbox', { name: `Select ${name}`, exact: true }).check();
+}
+
+/** Ticks dbo.usp_PlaceOrder, dbo.OrderLog and dbo.Member_Card, on two list pages. */
+async function tickThree() {
+  await page.getByTestId('nav-tables').click();
+  await tick('OrderLog', 'dbo.OrderLog');
+  await tick('Member', 'dbo.Member_Card');
+  await page.getByTestId('nav-procedures').click();
+  await tick('PlaceOrder', 'dbo.usp_PlaceOrder');
+}
+
+test('object lists: select all follows the filter, a tick does not open the object', async () => {
+  await page.getByTestId('nav-procedures').click();
+  const rows = page.getByTestId('object-table').locator('tbody tr');
+  const bar = page.getByTestId('selection-bar');
+  const all = page.getByTestId('select-all');
+  await expect(rows.nth(3)).toBeVisible();
+  const total = await rows.count();
+  await expect(bar).toHaveCount(0);
+
+  await page.getByPlaceholder('Filter procedures…').fill('Archive');
+  await expect.poll(() => rows.count()).toBeLessThan(total);
+  const matching = await rows.count();
+  expect(matching).toBeGreaterThan(1);
+  await all.check();
+  await expect(page).toHaveURL(/\/procedures\?q=Archive$/);
+  await expect(bar).toContainText(`${matching} selected: ${matching} procedures`);
+  await expect(bar).not.toContainText('in this list');
+
+  // without the filter the same ones are ticked, and only part of the list is
+  await page.getByPlaceholder('Filter procedures…').fill('');
+  await expect(rows).toHaveCount(total);
+  await expect(page.getByTestId('select-object').and(page.locator(':checked'))).toHaveCount(matching);
+  expect(await all.evaluate((el: HTMLInputElement) => el.indeterminate && !el.checked)).toBe(true);
+
+  // one more from another filter; clearing that filter's rows keeps the rest
+  await tick('PlaceOrder', 'dbo.usp_PlaceOrder');
+  await expect(page).toHaveURL(/\/procedures\?q=PlaceOrder$/);
+  await expect(bar).toContainText(`${matching + 1} selected`);
+  await expect(bar).toContainText(`${matching} not in this list`);
+  await all.uncheck();
+  await expect(bar).toContainText(`${matching} selected`);
+  await expect(bar).toContainText('none in this list');
+
+  // the whole cell belongs to the tick box, the rest of the row opens the object
+  await rows.first().locator('td').first().click({ position: { x: 3, y: 3 } });
+  await expect(bar).toContainText(`${matching + 1} selected`);
+  await expect(page).toHaveURL(/\/procedures\?q=PlaceOrder$/);
+  await rows.first().locator('td').nth(2).click();
+  await expect(page.getByTestId('detail-title')).toContainText('usp_PlaceOrder');
+  await page.goBack();
+  await expect(bar).toContainText(`${matching + 1} selected`);
+  await page.getByTestId('selection-clear').click();
+  await expect(bar).toHaveCount(0);
+});
+
+test('copy several objects from different lists, in both formats', async () => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await tickThree();
+  const bar = page.getByTestId('selection-bar');
+  const menu = page.getByTestId('copy-menu');
+  await expect(bar).toContainText('3 selected: 1 procedure, 2 tables');
+  await expect(bar).toContainText('2 not in this list');
+  const { definition } = (await detailFromApi('objects/procedure/dbo/usp_PlaceOrder')) as { definition: string };
+
+  await page.getByTestId('copy-menu-button').click();
+  await expect(page.getByTestId('copy-all')).toBeEnabled();
+  await expect(page.getByTestId('copy-section-code')).toBeChecked();
+  await expect(page.getByTestId('copy-section-create-table')).toBeChecked();
+  await shot('14c-multi-copy-menu-light');
+  const md = await copied('copy-all');
+  expect(md.match(/^# .*/gm)!.filter((l) => l.startsWith('# dbo.'))).toEqual(['# dbo.usp_PlaceOrder', '# dbo.Member_Card', '# dbo.OrderLog']);
+  expect(md).toContain(`\`\`\`sql\n${definition}`);
+  expect(md.match(/^- \*\*Connection:\*\* .*AuditDemo$/gm)).toHaveLength(3);
+
+  await menu.getByRole('button', { name: 'SQL', exact: true }).click();
+  const sql = await copied('copy-all');
+  expect(sql).toContain(`\nGO\n${definition}`);
+  const at = ['\n-- \n-- === Code ===', '\n-- dbo.Member_Card\n', 'CREATE TABLE [dbo].[Member_Card]', '\n-- dbo.OrderLog\n', 'CREATE TABLE [dbo].[OrderLog]'].map((t) => sql.indexOf(t));
+  expect(sql).toMatch(/^-- dbo\.usp_PlaceOrder\n/);
+  expect(Math.min(...at)).toBeGreaterThan(0);
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+
+  // only code and CREATE TABLE; a section that only some have says how many objects are copied
+  await menu.getByRole('button', { name: 'Clear' }).click();
+  await expect(page.getByTestId('copy-selected')).toBeDisabled();
+  await page.getByTestId('copy-section-code').check();
+  await expect(page.getByTestId('copy-selected')).toHaveText('Copy selected (1 of 3)');
+  await page.getByTestId('copy-section-create-table').check();
+  await expect(page.getByTestId('copy-selected')).toHaveText('Copy selected');
+  const script = await copied('copy-selected');
+  expect(script.match(/^-- === .* ===$/gm)).toEqual(['-- === Code ===', '-- === CREATE TABLE script (generated) ===', '-- === CREATE TABLE script (generated) ===']);
+  expect(script).toContain(definition);
+  expect(script).not.toContain('=== Overview ===');
+  await menu.getByRole('button', { name: 'Markdown' }).click();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+});
+
+test('a failing detail is named, can be retried, and the rest can still be copied', async () => {
+  await page.reload(); // drops the selection and the cached details
+  await expect(page.getByTestId('selection-bar')).toHaveCount(0);
+  await tickThree();
+  const requests: string[] = [];
+  let fail = true;
+  await page.route(/\/objects\/[a-z]+\/dbo\//, (r) => {
+    const url = r.request().url();
+    requests.push(url);
+    return fail && url.endsWith('/table/dbo/OrderLog') ? r.fulfill({ status: 500, json: { error: 'cache is locked' } }) : r.continue();
+  });
+  expect(requests).toEqual([]);
+  await page.getByTestId('copy-menu-button').click();
+  const failed = page.getByTestId('copy-failed');
+  await expect(failed).toContainText('1 of 3 could not be loaded');
+  await expect(failed).toContainText('dbo.OrderLog: cache is locked');
+  expect(requests).toHaveLength(3);
+  await expect(page.getByTestId('copy-all')).toHaveText('Copy all (2 of 3)');
+  await shot('14d-multi-copy-failed-light');
+  const some = await copied('copy-all');
+  expect(some.match(/^# dbo\..*/gm)).toEqual(['# dbo.usp_PlaceOrder', '# dbo.Member_Card']);
+  // Chromium logs the failed response itself
+  expect(problems.splice(0).every((p) => p.includes('status of 500') && p.endsWith('/table/dbo/OrderLog'))).toBe(true);
+
+  fail = false;
+  await page.getByTestId('copy-retry').click();
+  await expect(page.getByTestId('copy-all')).toHaveText('Copy all');
+  await expect(failed).toHaveCount(0);
+  expect(requests).toHaveLength(4); // only the failed one again
+  const all = await copied('copy-all');
+  expect(all.match(/^# dbo\..*/gm)).toEqual(['# dbo.usp_PlaceOrder', '# dbo.Member_Card', '# dbo.OrderLog']);
+  await page.unroute(/\/objects\/[a-z]+\/dbo\//);
+  await page.keyboard.press('Escape');
+});
+
+test('copying many objects: progress, limited concurrency, closing stops it, cap of 200 (responses mocked)', async () => {
+  const summary = (i: number) => ({
+    kind: 'procedure',
+    schema: 'bulk',
+    name: `usp_${String(i).padStart(3, '0')}`,
+    createDate: '2024-01-01T00:00:00Z',
+    modifyDate: '2024-01-01T00:00:00Z',
+    hasDefinition: true,
+    isEncrypted: false,
+    referencesCount: 0,
+    referencedByCount: 0,
+  });
+  let running = 0;
+  let most = 0;
+  let requests = 0;
+  await page.route(/\/api\/connections\/[^/]+\/objects$/, (r) => r.fulfill({ json: Array.from({ length: 201 }, (_, i) => summary(i)) }));
+  await page.route(/\/objects\/procedure\/bulk\//, async (r) => {
+    requests++;
+    most = Math.max(most, ++running);
+    await new Promise((res) => setTimeout(res, 60));
+    running--;
+    const name = /usp_\d+$/.exec(r.request().url())![0];
+    const detail = { ...summary(Number(name.slice(4))), definition: `CREATE PROCEDURE bulk.${name} AS\nSELECT 1;`, details: {}, references: [], referencedBy: [], jobsUsing: [], analysis: null, ai: null, fetchedAt: null };
+    await r.fulfill({ json: detail });
+  });
+  await page.reload();
+  const bar = page.getByTestId('selection-bar');
+  const button = page.getByTestId('copy-menu-button');
+  await page.getByPlaceholder('Filter procedures…').fill('');
+  await page.getByTestId('select-all').check();
+  await expect(bar).toContainText('201 selected: 201 procedures');
+  await expect(bar).toContainText('the limit is 200 objects');
+  await expect(button).toBeDisabled();
+  await shot('14e-multi-copy-cap-light');
+
+  await page.getByRole('checkbox', { name: 'Select bulk.usp_000' }).uncheck();
+  await expect(bar).not.toContainText('limit');
+  expect(requests).toBe(0); // ticking loads nothing
+  await button.click();
+  await expect(page.getByTestId('copy-loading')).toContainText(/Loading [1-9]\d* of 200/);
+  await expect(page.getByTestId('copy-all')).toBeDisabled();
+  await shot('14f-multi-copy-loading-light');
+
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200); // the ones in flight
+  const stopped = requests;
+  expect(stopped).toBeLessThan(200);
+  await page.waitForTimeout(300);
+  expect(requests).toBe(stopped);
+
+  await button.click();
+  await expect(page.getByTestId('copy-all')).toBeEnabled();
+  await expect(page.getByTestId('copy-all')).toHaveText('Copy all');
+  expect(requests).toBe(200); // the cached ones are not loaded again
+  expect(most).toBeLessThanOrEqual(6);
+  const text = await copied('copy-all');
+  expect(text.match(/^# bulk\.usp\\?_\d+$/gm)).toHaveLength(200);
+
+  await page.unroute(/\/api\/connections\/[^/]+\/objects$/);
+  await page.unroute(/\/objects\/procedure\/bulk\//);
+  await page.reload();
+  await expect(bar).toHaveCount(0);
 });
 
 test('jobs list -> Agent job detail with steps and executions', async () => {
@@ -490,6 +799,17 @@ test('jobs list -> Agent job detail with steps and executions', async () => {
   await expect(page.getByTestId('step-card')).toHaveCount(2);
   await expect(page.getByTestId('step-flow')).toContainText('on success');
   await shot('16-job-steps-light');
+  const { steps } = (await detailFromApi(`jobs/${/\/jobs\/([^/?]+)/.exec(page.url())![1]}`)) as { steps: Array<{ name: string; command: string }> };
+  await page.getByTestId('copy-menu-button').click();
+  const all = await copied('copy-all');
+  expect(all).toMatch(/^# Job: AuditDemo - Nightly Maintenance\n\n## Overview\n/);
+  for (const [i, st] of steps.entries()) {
+    expect(all).toContain(`### Step ${i + 1}: `);
+    expect(all).toContain(st.command);
+  }
+  expect(all).toContain('\n## Executions\n');
+  await page.keyboard.press('Escape');
+  expect(await copied('copy-code')).toBe(steps[0].command); // only the first step is open
   await page.getByRole('tab', { name: /Executions/ }).click();
   const ex = page.getByTestId('executions-table');
   await expect(ex.locator('tbody tr').first()).toBeVisible();
@@ -526,6 +846,9 @@ test('quick search jumps to an object', async () => {
 });
 
 test('switch to AuditArchive with the switcher, refresh it and see its data', async () => {
+  await page.getByTestId('nav-tables').click();
+  await tick('OrderLog', 'dbo.OrderLog');
+  await expect(page.getByTestId('selection-bar')).toContainText('1 selected: 1 table');
   await page.getByTestId('conn-switcher').click();
   await page.getByTestId('conn-option').filter({ hasText: ARCHIVE }).click();
   await expect(page.getByTestId('breadcrumb')).toContainText(ARCHIVE);
@@ -539,10 +862,16 @@ test('switch to AuditArchive with the switcher, refresh it and see its data', as
   await page.getByTestId('nav-tables').click();
   await expect(page.getByTestId('object-table').locator('tbody tr').first()).toBeVisible();
   await shot('20-archive-tables-light');
+  // the selection belongs to one connection
+  await expect(page.getByTestId('selection-bar')).toHaveCount(0);
+  await page.getByTestId('select-object').first().check();
+  await expect(page.getByTestId('selection-bar')).toContainText('1 selected');
   // and back
   await page.getByTestId('conn-switcher').click();
   await page.getByTestId('conn-option').filter({ hasText: DEMO }).click();
   await expect(page.getByTestId('breadcrumb')).toContainText(DEMO);
+  await expect(page.getByTestId('object-table').locator('tbody tr').first()).toBeVisible();
+  await expect(page.getByTestId('selection-bar')).toHaveCount(0);
 });
 
 test('settings page', async () => {

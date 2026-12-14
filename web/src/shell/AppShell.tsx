@@ -8,6 +8,7 @@ import { fmtRelative } from '../lib/format';
 import { KIND_META, kindFromSegment } from '../lib/kinds';
 import { useTheme } from '../lib/theme';
 import { endpointLabel, rememberConnectionId, useCurrentConnection } from './connection';
+import { ObjectSelectionProvider } from './ObjectSelection';
 import { QuickSearch } from './QuickSearch';
 import { activeRun, RefreshProvider, useRefreshDialog } from './RefreshDialog';
 
@@ -50,7 +51,9 @@ export function AppShell() {
         <div className="main">
           <TopBar connection={connection} onSearch={() => setSearchOpen(true)} />
           <main className="content" id="content">
-            <Outlet />
+            <ObjectSelectionProvider connId={connection ? connId : null}>
+              <Outlet />
+            </ObjectSelectionProvider>
           </main>
         </div>
       </div>

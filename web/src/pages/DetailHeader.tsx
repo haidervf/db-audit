@@ -1,14 +1,19 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import type { ObjectDetailView } from '../api/types';
+import { CopyMenu } from '../components/CopyMenu';
 import { Icon } from '../components/Icon';
 import { Badge, KindBadge } from '../components/ui';
+import { objectSections, renderObject } from '../lib/copy';
 import { fmtDateTime } from '../lib/format';
 import { DATABASE_SCOPE_SCHEMA, objectNodeId } from '../lib/kinds';
+import { endpointLabel, useCurrentConnection } from '../shell/connection';
 import { useRefreshDialog } from '../shell/RefreshDialog';
 
 export function DetailHeader({ connId, d, extra }: { connId: string; d: ObjectDetailView; extra?: ReactNode }) {
   const { openRefresh } = useRefreshDialog();
+  const { connection } = useCurrentConnection();
+  const copySections = useMemo(() => objectSections(d), [d]);
   const f = d.analysisFlags;
   const ddl = d.schema === DATABASE_SCOPE_SCHEMA;
   return (
@@ -57,6 +62,7 @@ export function DetailHeader({ connId, d, extra }: { connId: string; d: ObjectDe
         <button className="btn btn-sm" onClick={() => openRefresh({ objects: [{ kind: d.kind, schema: d.schema, name: d.name }] })} data-testid="object-refresh">
           <Icon name="refresh" size={13} /> Refresh object
         </button>
+        <CopyMenu sections={copySections} render={(ids, format) => renderObject(d, ids, format, { connectionLabel: connection ? endpointLabel(connection) : undefined })} />
       </div>
     </div>
   );

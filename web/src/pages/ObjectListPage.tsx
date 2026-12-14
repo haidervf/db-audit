@@ -9,6 +9,7 @@ import { fuzzyScore } from '../lib/fuzzy';
 import { DATABASE_SCOPE_SCHEMA, KIND_META, kindFromSegment, objectPath } from '../lib/kinds';
 import { NotFound } from '../shell/RouteError';
 import { useRefreshDialog } from '../shell/RefreshDialog';
+import { SelectAllCell, SelectCell, SelectionBar } from './ObjectSelectionBar';
 
 function Flags({ o }: { o: ObjectSummaryView }) {
   const f = o.analysisFlags;
@@ -74,6 +75,7 @@ export function ObjectListPage() {
   const hasAnalysis = all.some((o) => o.analysisFlags);
 
   const columns: Column<ObjectSummaryView>[] = [
+    { id: 'select', header: <SelectAllCell kind={kind} rows={rows} />, cell: (o) => <SelectCell o={o} />, className: 'select-cell', width: 38 },
     {
       id: 'name',
       header: 'Name',
@@ -192,10 +194,11 @@ export function ObjectListPage() {
           initialSort={{ id: 'name', dir: 'asc' }}
           onRowClick={(o) => navigate(objectPath(connId, o.kind, o.schema, o.name))}
           testId="object-table"
-          maxHeight="calc(100vh - 210px)"
+          maxHeight="calc(100vh - 210px - var(--selection-bar-h, 0px))"
           empty={<Empty compact title={all.length ? 'No matches' : `No ${meta.plural.toLowerCase()} in this database`} body={all.length ? 'Try a different filter.' : undefined} />}
         />
       )}
+      <SelectionBar connId={connId} rows={rows} />
     </div>
   );
 }

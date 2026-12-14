@@ -1,4 +1,6 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { forEachLimit, type ObjectId } from '../lib/selection';
 import { api, enc, isApiError } from './client';
 import type {
   AiDescription,
@@ -62,12 +64,79 @@ export function useObjects(connId: string | undefined) {
   });
 }
 
-export function useObjectDetail(connId: string, kind: ObjectKind, schema: string, name: string) {
-  return useQuery({
+function objectDetailQuery(connId: string, { kind, schema, name }: ObjectId) {
+  return queryOptions({
     queryKey: qk.object(connId, kind, schema, name),
     queryFn: () => api<ObjectDetailView>(`/connections/${enc(connId)}/objects/${kind}/${enc(schema)}/${enc(name)}`),
     retry: (count, e) => !isApiError(e, 404) && count < 2,
   });
+}
+
+export function useObjectDetail(connId: string, kind: ObjectKind, schema: string, name: string) {
+  return useQuery(objectDetailQuery(connId, { kind, schema, name }));
+}
+
+const DETAIL_CONCURRENCY = 6;
+
+type DetailResult = { detail: ObjectDetailView } | { object: ObjectId; error: unknown };
+
+/**
+ * Details of many objects, loaded while `enabled` (same cache as useObjectDetail). When `objects`, the connection or
+ * `enabled` changes, requests that have not started are dropped and late results are ignored. `objects` must be memoized.
+ */
+export function useObjectDetails(connId: string, objects: readonly ObjectId[], enabled: boolean) {
+  const qc = useQueryClient();
+  const [state, setState] = useState<{ objects: readonly ObjectId[]; results: ReadonlyArray<DetailResult | undefined> } | null>(null);
+  const run = useRef(0);
+
+  const load = useCallback(
+    (previous: ReadonlyArray<DetailResult | undefined>) => {
+      const id = ++run.current;
+      const results = objects.map((_, i) => {
+        const r = previous[i];
+        return r && 'detail' in r ? r : undefined;
+      }) as Array<DetailResult | undefined>;
+      const publish = () => setState({ objects, results: [...results] });
+      publish();
+      const missing = objects.map((_, i) => i).filter((i) => !results[i]);
+      void forEachLimit(missing, DETAIL_CONCURRENCY, async (i) => {
+        if (run.current !== id) return;
+        try {
+          // no automatic retries: the caller reports failures and offers `retry`
+          results[i] = { detail: await qc.fetchQuery({ ...objectDetailQuery(connId, objects[i]), retry: false }) };
+        } catch (error) {
+          results[i] = { object: objects[i], error };
+        }
+        if (run.current === id) publish();
+      });
+    },
+    [qc, connId, objects],
+  );
+
+  useEffect(() => {
+    if (!enabled) return;
+    load([]);
+    return () => {
+      run.current++;
+      setState(null);
+    };
+  }, [enabled, load]);
+
+  // results of an older selection are never reported, not even for one render
+  const results = enabled && state?.objects === objects ? state.results : null;
+  return useMemo(() => {
+    const finished = (results ?? []).filter((r) => r !== undefined);
+    return {
+      /** in the order of `objects` */
+      loaded: finished.flatMap((r) => ('detail' in r ? [r.detail] : [])),
+      failed: finished.flatMap((r) => ('error' in r ? [r] : [])),
+      /** loaded or failed */
+      done: finished.length,
+      loading: enabled && finished.length < objects.length,
+      /** loads the failed ones again */
+      retry: () => load(results ?? []),
+    };
+  }, [results, enabled, objects, load]);
 }
 
 export function useJobs(connId: string | undefined) {
