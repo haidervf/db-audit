@@ -26,6 +26,7 @@ db-audit saves a copy of what it reads on your computer. After the first read, b
   - [Permissions the login needs](#permissions-the-login-needs)
 - [Your first refresh](#your-first-refresh)
 - [A tour of the app](#a-tour-of-the-app)
+- [Copying details and code](#copying-details-and-code)
 - [Audit insights](#audit-insights)
 - [AI explanations (optional)](#ai-explanations-optional)
 - [Where your data lives](#where-your-data-lives)
@@ -208,14 +209,29 @@ The sidebar lists the pages. Press **/** or **Cmd/Ctrl+K** anywhere to open **qu
 | Page | What you see |
 |---|---|
 | **Overview** | Counts of each kind of object, when the last refresh ran, its warnings, recent refresh runs, the [audit insights](#audit-insights), and the **AI analysis** panel with its **Analyze** button. |
-| **Procedures, Tables, Views, Functions, Triggers** | A list of each kind. Filter by name, pick a schema from the dropdown, and sort the columns. Small badges flag things such as dynamic SQL, references to other databases, writes to tables, and encrypted code. Tables show row counts. |
-| **Object page** (click a procedure, view, function or trigger) | Tabs: **Explain** (the code next to an outline: the tables it touches, its statements and the procedures it calls), **Dependencies** (**Uses** and **Used by**, including jobs that call it), **Diagram** (a picture of its connections), **AI explanation**. |
-| **Table page** | Tabs: **Structure & usage** (columns, keys, indexes, foreign keys, and which code and jobs use the table) and **Diagram**. |
-| **Jobs** | All scheduled jobs. A job's page shows its schedules and the tabs **Steps**, **Executions** (recent runs and their results), **Diagram** and **AI explanation**. |
+| **Procedures, Tables, Views, Functions, Triggers** | A list of each kind. Filter by name, pick a schema from the dropdown, and sort the columns. Small badges flag things such as dynamic SQL, references to other databases, writes to tables, and encrypted code. Tables show row counts. Tick objects to [copy them together](#copying-details-and-code). |
+| **Object page** (click a procedure, view, function or trigger) | Tabs: **Explain** (the code next to an outline: the tables it touches, its statements and the procedures it calls), **Dependencies** (**Uses** and **Used by**, including jobs that call it), **Diagram** (a picture of its connections), **AI explanation**. **Copy** and the buttons above the code [copy it](#copying-details-and-code). |
+| **Table page** | Tabs: **Structure & usage** (columns, keys, indexes, foreign keys, and which code and jobs use the table) and **Diagram**. **Copy** also offers a generated `CREATE TABLE` script. |
+| **Jobs** | All scheduled jobs. A job's page shows its schedules and the tabs **Steps**, **Executions** (recent runs and their results), **Diagram** and **AI explanation**. It has the same **Copy** button. |
 | **Graph** | A map of the whole database. Search for an object to focus on it, choose how many steps out to show (depth 1 to 4), and switch kinds of objects and kinds of links (reads, writes, calls, and so on) on or off. Click a box to see details in a side panel. |
 | **Refresh history** | Every past refresh, with its result, counts and warnings. |
 | **Settings** | **AI explanations** (API key, model, effort), **Appearance** (System, Light or Dark) and **Privacy** (**Reset consent**, see [AI explanations](#ai-explanations-optional)). |
 | **Connections** | Add, edit, test and delete connections. |
+
+## Copying details and code
+
+- **One object or job:** click **Copy** at the top of its page, tick the sections you want (for example parameters, code, columns, "Used by"), and choose **Copy selected** or **Copy all**.
+- **Just the code:** the buttons above the code copy all of it, the highlighted lines, or the text you selected.
+- **Several objects:** tick them in the lists. You can tick a procedure, go to **Tables** and tick the tables it uses. The bar below the list shows everything that is ticked, also what the current list or filter hides. **Copy** then loads the details and puts them in one text, up to 200 objects at a time. Objects that cannot be loaded are named, and the button says how many are copied. The ticks are forgotten when you switch connections or reload the page.
+
+There are two formats: **Markdown**, for documents, tickets and chats, and **SQL**, a script in which everything that is not code is a comment.
+
+Good to know:
+
+- **The `CREATE TABLE` script is generated, not the original.** It is built from the saved copy and covers columns, keys, indexes, check constraints and foreign keys. It leaves out things like partitioning, compression, filegroups, temporal and memory-optimized settings, and columnstore indexes. The comments at its top say what is missing.
+- **Objects are sorted by kind and name, not by what must exist first.** Before you run a script with several objects, create the schemas and sequences it needs, and expect to move a table up if a foreign key points to a later one.
+- **In SQL format the T-SQL steps of a job are runnable code.** Running the copied text runs them. Other step types are comments.
+- **Copied text leaves the app through your clipboard.** It can contain source code, logins (such as a job's owner), and server and credential names. Check it before you paste it somewhere public.
 
 ## Audit insights
 
@@ -466,7 +482,7 @@ Project layout:
 | `web/` | The web interface (React, Vite). Has its own `package.json`. |
 | `shared/` | Types used by both the server and the web interface. |
 | `dev/` | The demo SQL Server: Docker setup, seed scripts and helper scripts. |
-| `test/` | Automated tests for the server and the code analyzer. |
+| `test/` | Automated tests for the server, the code analyzer and the copy feature. |
 
 Tests:
 

@@ -1,15 +1,19 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { useJobDetail } from '../api/hooks';
 import type { JobDetailView, JobExecution, JobStepView } from '../api/types';
 import { AiPanel } from '../components/AiPanel';
-import { CodeView } from '../components/CodeView';
+import { CodeView, type CodeSelection } from '../components/CodeView';
+import { CopyCodeButtons } from '../components/CopyCodeButtons';
+import { CopyMenu } from '../components/CopyMenu';
 import { ExplainView } from '../components/ExplainView';
 import { DiagramTab } from '../components/graph/DiagramTab';
 import { Icon } from '../components/Icon';
 import { Badge, Callout, Empty, KindBadge, KindGlyph, Loading, OpBadges, Outcome, QueryError, Tabs } from '../components/ui';
+import { jobSections, renderJob } from '../lib/copy';
 import { fmtDateTime, fmtDuration, fmtRelative } from '../lib/format';
 import { nodeRoute } from '../lib/kinds';
+import { endpointLabel, useCurrentConnection } from '../shell/connection';
 import { SourceBadge } from './JobsPage';
 
 export function JobDetailPage() {
@@ -27,6 +31,8 @@ export function JobDetailPage() {
 
 function JobDetail({ connId, job }: { connId: string; job: JobDetailView }) {
   const [params, setParams] = useSearchParams();
+  const { connection } = useCurrentConnection();
+  const copySections = useMemo(() => jobSections(job), [job]);
   const tab = params.get('tab') ?? 'steps';
   const stepParam = params.get('step');
   const setTab = (t: string) => setParams(t === 'steps' ? {} : { tab: t }, { replace: true });
@@ -55,6 +61,9 @@ function JobDetail({ connId, job }: { connId: string; job: JobDetailView }) {
             {job.owner ? <span className="mono">owner {job.owner}</span> : null}
             <span className="mono xsmall">{job.jobId}</span>
           </div>
+        </div>
+        <div className="row" style={{ flex: 'none' }}>
+          <CopyMenu sections={copySections} render={(ids, format) => renderJob(job, ids, format, { connectionLabel: connection ? endpointLabel(connection) : undefined })} />
         </div>
       </div>
 
@@ -313,9 +322,7 @@ function StepCard({ connId, step, source, open, onToggle, selected }: { connId: 
               <Callout tone="info" title={`${step.subsystem ?? step.commandType} step — not analyzed`}>
                 Only T-SQL steps can be statically analyzed. The command is shown as text.
               </Callout>
-              <div className="code-panel">
-                <CodeView code={step.command} selected={null} maxHeight="320px" />
-              </div>
+              <PlainCommand step={step} />
             </>
           )}
           {step.outputFileName ? <div className="xsmall muted mono">output file {step.outputFileName}</div> : null}
@@ -324,6 +331,20 @@ function StepCard({ connId, step, source, open, onToggle, selected }: { connId: 
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function PlainCommand({ step }: { step: JobStepView }) {
+  const [selection, setSelection] = useState<CodeSelection | null>(null);
+  return (
+    <div className="code-panel">
+      <div className="code-panel-header">
+        <span>{step.subsystem ?? step.commandType}</span>
+        <span className="spacer" />
+        <CopyCodeButtons code={step.command} selection={selection} />
+      </div>
+      <CodeView code={step.command} selected={null} maxHeight="320px" onSelection={setSelection} />
     </div>
   );
 }

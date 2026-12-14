@@ -2,11 +2,16 @@ import { useEffect, useMemo, useRef } from 'react';
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror';
 import { MSSQL, sql } from '@codemirror/lang-sql';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { RangeSet, StateEffect, StateField, type Extension, type Range } from '@codemirror/state';
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
 import { Decoration, EditorView, GutterMarker, gutterLineClass } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 
 export type LineRange = [number, number];
+
+/** The non-empty text selection of the editor; `text` reads it at the time of the call. */
+export interface CodeSelection {
+  text: () => string;
+}
 
 interface Highlight {
   selected: LineRange | null;
@@ -61,6 +66,15 @@ const highlightGutter = gutterLineClass.compute([highlightField], (state) => {
   }
   return RangeSet.of(marks, true);
 });
+
+const hasSelection = (state: EditorState) => state.selection.ranges.some((r) => !r.empty);
+
+function selectedText(state: EditorState): string {
+  return state.selection.ranges
+    .filter((r) => !r.empty)
+    .map((r) => state.sliceDoc(r.from, r.to))
+    .join('\n');
+}
 
 /** Light/dark aware theme driven by CSS variables (tokens.css), so it follows the app theme without re-creating the editor. */
 const cssVarTheme: Extension = [
@@ -128,6 +142,7 @@ export function CodeView({
   minHeight,
   testId,
   scrollKey,
+  onSelection,
 }: {
   code: string;
   selected: LineRange | null;
@@ -137,6 +152,8 @@ export function CodeView({
   testId?: string;
   /** changes whenever the selection should be scrolled into view again (even if the range is unchanged) */
   scrollKey?: number;
+  /** called only when a text selection appears (or null: goes away), not while it grows; must be stable, a new function reconfigures the editor */
+  onSelection?: (s: CodeSelection | null) => void;
 }) {
   const ref = useRef<ReactCodeMirrorRef>(null);
   const hoverKey = JSON.stringify(hover ?? []);
@@ -148,7 +165,9 @@ export function CodeView({
       const c = clampRange(selected, view.state.doc.lines);
       if (c) effects.push(EditorView.scrollIntoView(view.state.doc.line(c[0]).from, { y: 'center' }));
     }
-    view.dispatch({ effects });
+    // a newly picked range replaces an older text selection, which may be far out of view
+    const collapse = scroll && selected && hasSelection(view.state);
+    view.dispatch({ effects, ...(collapse ? { selection: { anchor: view.state.selection.main.head } } : {}) });
   };
 
   useEffect(() => {
@@ -163,7 +182,19 @@ export function CodeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoverKey]);
 
-  const extensions = useMemo(() => baseExtensions, []);
+  const extensions = useMemo(
+    () =>
+      onSelection
+        ? [
+            ...baseExtensions,
+            EditorView.updateListener.of((u) => {
+              const now = hasSelection(u.state);
+              if (now !== hasSelection(u.startState)) onSelection(now ? { text: () => selectedText(u.view.state) } : null);
+            }),
+          ]
+        : baseExtensions,
+    [onSelection],
+  );
 
   return (
     <div data-testid={testId} data-highlight={selKey || undefined} className="code-view">

@@ -4,9 +4,24 @@ import { Icon } from './Icon';
 
 /**
  * Copy-to-clipboard button with a short "Copied" state (~1.5 s). Without `label` it renders as a small icon button.
- * `text` may be a function so large texts are only built on click.
+ * `text` may be a function so large texts are only built on click. With `label` the outcome is also announced to screen readers.
  */
-export function CopyButton({ text, label, title = 'Copy', testId }: { text: string | (() => string); label?: string; title?: string; testId?: string }) {
+export function CopyButton({
+  text,
+  label,
+  title = 'Copy',
+  testId,
+  className = 'btn btn-ghost btn-xs',
+  disabled,
+}: {
+  text: string | (() => string);
+  label?: string;
+  title?: string;
+  testId?: string;
+  /** for the button with a `label` */
+  className?: string;
+  disabled?: boolean;
+}) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -21,14 +36,19 @@ export function CopyButton({ text, label, title = 'Copy', testId }: { text: stri
   const icon = state === 'copied' ? 'check' : state === 'failed' ? 'x' : 'copy';
   if (label) {
     return (
-      <button type="button" className="btn btn-ghost btn-xs" onClick={onClick} title={tip} data-testid={testId} data-state={state}>
-        <Icon name={icon} size={12} />
-        {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : label}
-      </button>
+      <span className="copy-button">
+        <button type="button" className={className} onClick={onClick} disabled={disabled} title={tip} data-testid={testId} data-state={state}>
+          <Icon name={icon} size={12} />
+          {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : label}
+        </button>
+        <span className="sr-only" role="status">
+          {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : ''}
+        </span>
+      </span>
     );
   }
   return (
-    <button type="button" className="icon-btn sm" onClick={onClick} title={tip} aria-label={tip} data-testid={testId} data-state={state}>
+    <button type="button" className="icon-btn sm" onClick={onClick} disabled={disabled} title={tip} aria-label={tip} data-testid={testId} data-state={state}>
       <Icon name={icon} size={13} />
     </button>
   );

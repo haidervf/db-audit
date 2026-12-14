@@ -10,6 +10,7 @@ import {
   stepActionText,
   type AgentScheduleFields,
 } from '../../server/extract/agentDecode';
+import { mapIndexes } from '../../server/extract/catalog';
 import { nextElasticRun, scheduleText } from '../../server/extract/schedule';
 import { evaluateTargets, normalizeMembership } from '../../server/extract/targets';
 
@@ -111,5 +112,13 @@ describe('elastic schedule + targets', () => {
     assert.deepEqual(parseServer('localhost', 14340), { host: 'localhost', port: 14340, instanceName: undefined });
     assert.deepEqual(parseServer('host\\SQL2022'), { host: 'host', port: undefined, instanceName: 'SQL2022' });
     assert.equal(hostLabel('MyMI.abc123.database.windows.net'), 'mymi');
+  });
+});
+
+describe('index rows', () => {
+  it('a filtered index stays marked as filtered when its predicate is not visible', () => {
+    const row = (index_id: number, has_filter: boolean, filter_definition: string | null) => ({ index_id, index_name: `IX${index_id}`, type_desc: 'NONCLUSTERED', has_filter, filter_definition, key_ordinal: 1, is_included_column: false, column_name: 'Id' });
+    const rows = [row(2, false, null), row(3, true, '([Id]>(0))'), row(4, true, null)];
+    assert.deepEqual(mapIndexes(rows).map((i) => [i.hasFilter, i.filter]), [[false, null], [true, '([Id]>(0))'], [true, null]]);
   });
 });
