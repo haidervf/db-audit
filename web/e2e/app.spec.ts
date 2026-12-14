@@ -789,6 +789,159 @@ test('copying many objects: progress, limited concurrency, closing stops it, cap
   await expect(bar).toHaveCount(0);
 });
 
+/**
+ * Opens the copy menu for three mocked procedures while a mocked run is running. `end` ends the run and changes the
+ * definitions from 'old' to 'new'; detail responses of the `held` version (with 'new' also the object list) wait for
+ * `release`.
+ */
+async function openMenuDuringRun(held: 'old' | 'new') {
+  const names = ['usp_a', 'usp_b', 'usp_c'];
+  const summary = (name: string) => ({
+    kind: 'procedure',
+    schema: 'bulk',
+    name,
+    createDate: '2024-01-01T00:00:00Z',
+    modifyDate: '2024-01-01T00:00:00Z',
+    hasDefinition: true,
+    isEncrypted: false,
+    referencesCount: 0,
+    referencedByCount: 0,
+  });
+  const run = {
+    id: 'mocked-run',
+    connectionId: 'mocked',
+    startedAt: '2024-01-01T00:00:00Z',
+    request: { segments: 'all', mode: 'full' },
+    counts: {},
+    warnings: [],
+    warningDetails: [],
+  };
+  const finished = { ...run, status: 'succeeded', finishedAt: '2024-01-01T00:01:00Z', progress: { phase: 'done', done: 1, total: 1 } };
+  const running = { ...run, status: 'running', finishedAt: null, progress: { phase: 'procedures', done: 1, total: 3 } };
+  let ended = false;
+  let listed = false;
+  let invalidations = 0;
+  let release = () => {};
+  const released = new Promise<void>((res) => (release = res));
+  const requests: string[] = [];
+  await page.route(/\/api\/connections\/[^/]+\/objects$/, async (r) => {
+    if (ended) invalidations++;
+    if (ended && held === 'new') await released;
+    await r.fulfill({ json: names.map(summary) });
+  });
+  await page.route(/\/api\/connections\/[^/]+\/refresh$/, (r) => r.fulfill({ json: [listed ? finished : running] }));
+  // asked by the refresh dialog only
+  await page.route(/\/refresh\/mocked-run$/, async (r) => {
+    const last = ended; // `end` may be called while this response is on its way
+    await r.fulfill({ json: last ? finished : running });
+    if (last) listed = true;
+  });
+  await page.route(/\/objects\/procedure\/bulk\//, async (r) => {
+    const name = /usp_\w+$/.exec(r.request().url())![0];
+    const version = ended ? 'new' : 'old';
+    requests.push(`${version} ${name}`);
+    if (version === held) await released;
+    await r.fulfill({
+      json: { ...summary(name), definition: `CREATE PROCEDURE bulk.${name} AS\nSELECT '${version} ${name}';`, details: {}, references: [], referencedBy: [], jobsUsing: [], analysis: null, ai: null, fetchedAt: null },
+    });
+  });
+  await page.reload();
+  await expect(page.getByTestId('refresh-button')).toContainText('Refreshing');
+  await page.getByTestId('select-all').check();
+  await page.getByTestId('copy-menu-button').click();
+  return {
+    requests,
+    /** since the end of the run; each one requests the object list again */
+    invalidations: () => invalidations,
+    /** `inDialog`: the refresh dialog is open and sees the end of the run before the list of runs has it */
+    end: (inDialog = false) => {
+      ended = true;
+      listed = !inDialog;
+    },
+    release,
+    /** copies everything: only new definitions, and each new detail was requested `times` times */
+    expectNewCopied: async (times = 1) => {
+      const text = await copied('copy-all');
+      for (const n of names) expect(text).toContain(`SELECT 'new ${n}';`);
+      expect(text).not.toContain("SELECT 'old");
+      await page.waitForTimeout(500);
+      expect([...requests].sort()).toEqual([...names.flatMap((n) => Array(times).fill(`new ${n}`)), ...names.map((n) => `old ${n}`)]);
+    },
+    cleanUp: async () => {
+      await page.unroute(/\/api\/connections\/[^/]+\/objects$/);
+      await page.unroute(/\/api\/connections\/[^/]+\/refresh$/);
+      await page.unroute(/\/refresh\/mocked-run$/);
+      await page.unroute(/\/objects\/procedure\/bulk\//);
+      await page.reload();
+      await expect(page.getByTestId('selection-bar')).toHaveCount(0);
+    },
+  };
+}
+
+test('a refresh that ends while the copy menu is open: the new details are loaded and copied (responses mocked)', async () => {
+  const { requests, end, release, expectNewCopied, cleanUp } = await openMenuDuringRun('new');
+  const all = page.getByTestId('copy-all');
+  await expect(all).toBeEnabled();
+  expect(await copied('copy-all')).toContain("SELECT 'old usp_a';");
+  expect([...requests].sort()).toEqual(['old usp_a', 'old usp_b', 'old usp_c']);
+
+  // the next poll of the runs sees the end of the run; the menu stays open
+  end();
+  await expect(page.getByTestId('copy-loading')).toContainText('Loading 0 of 3');
+  await expect(all).toBeDisabled();
+  await expect(page.getByTestId('copy-selected')).toBeDisabled();
+  release();
+  await expect(all).toBeEnabled();
+  await expectNewCopied();
+  await cleanUp();
+});
+
+test('a refresh that ends after the copy menu was closed while loading: late old details are not reused (responses mocked)', async () => {
+  const { requests, end, release, expectNewCopied, cleanUp } = await openMenuDuringRun('old');
+  await expect.poll(() => requests.length).toBe(3);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('copy-menu')).toHaveCount(0);
+
+  const refetched = page.waitForRequest(/\/api\/connections\/[^/]+\/objects$/); // the end of the run was seen
+  end();
+  await refetched;
+  release();
+  await page.waitForTimeout(200); // the old responses arrive
+  await page.getByTestId('copy-menu-button').click();
+  await expect(page.getByTestId('copy-all')).toBeEnabled();
+  await expectNewCopied();
+  await cleanUp();
+});
+
+test('two invalidations while the details load again: no failures, only new details are copied (responses mocked)', async () => {
+  const { invalidations, end, release, expectNewCopied, cleanUp } = await openMenuDuringRun('new');
+  const menu = page.getByTestId('copy-menu');
+  await expect(page.getByTestId('copy-all')).toBeEnabled();
+  // with the keyboard, the copy menu stays open behind the dialog
+  await page.getByTestId('refresh-button').press('Enter');
+  await expect(page.getByTestId('refresh-run-view')).toHaveAttribute('data-status', 'running');
+  await expect(menu).toBeVisible();
+  // also notices a failure that is only shown for a moment
+  await page.evaluate(() => {
+    const look = () => {
+      if (document.querySelector('[data-testid="copy-failed"]')) document.body.dataset.copyFailed = 'true';
+    };
+    new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+  });
+
+  // the dialog and then the list of runs see the end, and both invalidate
+  end(true);
+  await expect.poll(invalidations).toBe(2);
+  await expect(page.getByTestId('copy-loading')).toContainText('Loading 0 of 3');
+  release();
+  await expect(page.getByTestId('copy-all')).toBeEnabled();
+  await page.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+  await expect(page.getByTestId('refresh-dialog')).toHaveCount(0);
+  await expectNewCopied(2);
+  await expect(page.locator('body')).not.toHaveAttribute('data-copy-failed');
+  await cleanUp();
+});
+
 test('jobs list -> Agent job detail with steps and executions', async () => {
   await page.getByTestId('nav-jobs').click();
   const table = page.getByTestId('jobs-table');

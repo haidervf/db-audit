@@ -558,6 +558,36 @@ describe('copy: generateCreateTable', () => {
     assert.deepEqual(runnable(sql).filter(Boolean), ['CREATE TABLE [dbo].[T] (', '    [Id] int NOT NULL', ');', 'CREATE NONCLUSTERED INDEX [OK] ON [dbo].[T] ([Id] ASC);']);
   });
 
+  it('only a whole identifier token counts as a use of an omitted column', () => {
+    const script = (omitted: string, predicate: string) =>
+      generateCreateTable(
+        table('T', {
+          columns: [column('Name', 'int'), column(omitted, 'null')],
+          indexes: [index('IF', ['Name'], { filter: predicate })],
+          checkConstraints: [{ name: 'CK', column: null, definition: predicate, isDisabled: false }],
+        }),
+      );
+    const kept = ["([Name]<>'[Hidden]')", "([Name]<>N'it''s [Hidden]')", '([x[Hidden]]]>(0))', '([Name]>(0) /* [Hidden] */)'];
+    for (const p of kept) {
+      const { sql, warnings } = script('Hidden', p);
+      assert.equal(warnings.length, 2, `${p}\n${warnings.join('\n')}`);
+      assert.ok(sql.includes(`INDEX [IF] ON [dbo].[T] ([Name] ASC) WHERE ${p};\n`), sql);
+      assert.ok(sql.includes(`ADD CONSTRAINT [CK] CHECK ${p};\n`), sql);
+    }
+    const dropped = [
+      ['Hidden', "([hidden]<>'x')"],
+      ['Hidden', "([O'Brien]<>[Hidden] AND [Name]<>'a')"],
+      ['Hidden', '("Hidden">(0))'],
+      ['a]b', '([a]]b]>(0))'],
+    ];
+    for (const [omitted, p] of dropped) {
+      const { sql, warnings } = script(omitted, p);
+      const uses = `is omitted: it uses the omitted column [${omitted.replace(']', ']]')}].`;
+      assert.deepEqual(warnings.slice(1, -1), [`Index [IF] ${uses}`, `Check constraint [CK] ${uses}`], p);
+      assert.doesNotMatch(runnable(sql).join('\n'), /\[(IF|CK)\]/);
+    }
+  });
+
   it('a name with line breaks cannot get out of a warning comment', () => {
     const { sql, warnings } = generateCreateTable(table('T', { indexes: [index('x\rDROP TABLE a\nDROP TABLE b', ['Id'], { type: 'XML' })] }, { fetchedAt: 'now\nDROP TABLE c' }));
     assert.equal(warnings.length, 2);

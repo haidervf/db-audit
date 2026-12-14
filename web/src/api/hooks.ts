@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { matchQuery, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { forEachLimit, type ObjectId } from '../lib/selection';
 import { api, enc, isApiError } from './client';
 import type {
@@ -28,6 +28,8 @@ export const qk = {
   conn: (id: string) => ['conn', id] as const,
   summary: (id: string) => ['conn', id, 'summary'] as const,
   objects: (id: string) => ['conn', id, 'objects'] as const,
+  /** prefix of every qk.object of the connection */
+  objectDetails: (id: string) => ['conn', id, 'object'] as const,
   object: (id: string, kind: ObjectKind, schema: string, name: string) => ['conn', id, 'object', kind, schema, name] as const,
   jobs: (id: string) => ['conn', id, 'jobs'] as const,
   job: (id: string, jobId: string) => ['conn', id, 'job', jobId] as const,
@@ -83,6 +85,8 @@ type DetailResult = { detail: ObjectDetailView } | { object: ObjectId; error: un
 /**
  * Details of many objects, loaded while `enabled` (same cache as useObjectDetail). When `objects`, the connection or
  * `enabled` changes, requests that have not started are dropped and late results are ignored. `objects` must be memoized.
+ * When the cached details change meanwhile (a refresh run ended, AI text was added), the results are dropped and all
+ * details are loaded again.
  */
 export function useObjectDetails(connId: string, objects: readonly ObjectId[], enabled: boolean) {
   const qc = useQueryClient();
@@ -90,7 +94,7 @@ export function useObjectDetails(connId: string, objects: readonly ObjectId[], e
   const run = useRef(0);
 
   const load = useCallback(
-    (previous: ReadonlyArray<DetailResult | undefined>) => {
+    (previous: ReadonlyArray<DetailResult | undefined>, options?: { staleTime: number }) => {
       const id = ++run.current;
       const results = objects.map((_, i) => {
         const r = previous[i];
@@ -103,7 +107,7 @@ export function useObjectDetails(connId: string, objects: readonly ObjectId[], e
         if (run.current !== id) return;
         try {
           // no automatic retries: the caller reports failures and offers `retry`
-          results[i] = { detail: await qc.fetchQuery({ ...objectDetailQuery(connId, objects[i]), retry: false }) };
+          results[i] = { detail: await qc.fetchQuery({ ...objectDetailQuery(connId, objects[i]), retry: false, ...options }) };
         } catch (error) {
           results[i] = { object: objects[i], error };
         }
@@ -115,12 +119,40 @@ export function useObjectDetails(connId: string, objects: readonly ObjectId[], e
 
   useEffect(() => {
     if (!enabled) return;
+    const details = { queryKey: qk.objectDetails(connId) };
+    const reload = async () => {
+      const id = ++run.current;
+      setState(null);
+      // an invalidation sends one event per query, all synchronously: only the last one of them goes on
+      await Promise.resolve();
+      if (run.current !== id) return;
+      // fetchQuery would join a request from before the change
+      await qc.cancelQueries(details);
+      // staleTime 0: a cancelled query may have gone back to a state that is not invalidated
+      if (run.current === id) load([], { staleTime: 0 });
+    };
+    const unsubscribe = qc.getQueryCache().subscribe((event) => {
+      const { query } = event;
+      const isDetail = matchQuery(details, query);
+      let changed = false;
+      if (event.type === 'removed') {
+        // a second invalidation sends no 'invalidate' for entries that still are invalidated, but the requests it removes reject
+        changed = isDetail && query.state.fetchStatus === 'fetching';
+      } else if (event.type === 'updated' && event.action.type === 'invalidate') {
+        // the object list too: details that are no longer cached send no event
+        changed = isDetail || matchQuery({ queryKey: qk.objects(connId) }, query);
+      } else if (event.type === 'updated' && event.action.type === 'success') {
+        changed = isDetail && event.action.manual === true;
+      }
+      if (changed) void reload();
+    });
     load([]);
     return () => {
+      unsubscribe();
       run.current++;
       setState(null);
     };
-  }, [enabled, load]);
+  }, [qc, connId, enabled, load]);
 
   // results of an older selection are never reported, not even for one render
   const results = enabled && state?.objects === objects ? state.results : null;
@@ -247,10 +279,13 @@ export function useRun(connId: string, runId: string | null) {
 }
 
 export function invalidateConnectionData(qc: QueryClient, connId: string): Promise<void> {
-  return Promise.all([
+  const invalidated = Promise.all([
     qc.invalidateQueries({ queryKey: qk.conn(connId) }),
     qc.invalidateQueries({ queryKey: qk.connections }),
   ]).then(() => undefined);
+  // a detail still loading for nobody would end up in the cache as fresh, although it may be from before the change
+  qc.removeQueries({ queryKey: qk.objectDetails(connId), type: 'inactive', fetchStatus: 'fetching' });
+  return invalidated;
 }
 
 export function useStartRefresh(connId: string) {

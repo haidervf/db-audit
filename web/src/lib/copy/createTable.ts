@@ -13,18 +13,26 @@ function quote(name: string): string {
   return `[${name.replace(/]/g, ']]')}]`;
 }
 
+/** One token each: string, quoted identifier, bracketed identifier, comment, parenthesis. Only for matchAll, which leaves lastIndex alone. */
+const TOKEN = /'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|--[^\r\n]*|\/\*[\s\S]*?\*\/|[()]/g;
+
 const blank = (s: string | null | undefined): boolean => !s?.trim();
 
 /** SQL Server stores expressions as "(...)"; adds the parentheses only when one pair does not already enclose it all. */
 function parenthesized(expr: string): string {
   const t = expr.trim();
   let depth = 0;
-  // a string, quoted identifier or bracketed identifier counts as one token
-  for (const m of t.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|[()]/g)) {
+  for (const m of t.matchAll(TOKEN)) {
     if (m[0] === '(') depth++;
     else if (m[0] === ')' && --depth === 0) return t.startsWith('(') && m.index === t.length - 1 ? t : `(${t})`;
   }
   return `(${t})`;
+}
+
+/** Whether an expression names the column, as [name] or "name"; text in strings, comments and longer names does not count. */
+function usesColumn(expr: string, name: string): boolean {
+  const forms = [quote(name), `"${name.replace(/"/g, '""')}"`].map((s) => s.toLowerCase());
+  return [...expr.matchAll(TOKEN)].some((m) => forms.includes(m[0].toLowerCase()));
 }
 
 /**
@@ -48,7 +56,7 @@ export function generateCreateTable(d: ObjectDetailView): { sql: string; warning
   const omitted: string[] = [];
   /** The first omitted column that a constraint or index needs. */
   const missingColumn = (names: string[], expr?: string | null): string | undefined =>
-    omitted.find((o) => names.includes(o) || expr?.toLowerCase().includes(quote(o).toLowerCase()));
+    omitted.find((o) => names.includes(o) || usesColumn(expr ?? '', o));
 
   function columnType(c: ColumnInfo): string {
     const dot = c.type.indexOf('.');
